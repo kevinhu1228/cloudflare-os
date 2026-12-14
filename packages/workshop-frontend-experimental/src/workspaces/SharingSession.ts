@@ -6,6 +6,7 @@ import type {
   Overseer,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
+import { findGadget, type ListingOverseer } from '@/aside/gadgetLink'
 import { grantOf, holdsOnlyView, removalOutcome, withShareKey, type GadgetAccess, type RemovalOutcome, type ShareTarget } from './sharingRules'
 
 type Calls =
@@ -22,8 +23,11 @@ type Calls =
   | 'previewRevokeShareLink'
   | 'changeDefaultShareLink'
 
-/** The part of a workspace's Overseer that sharing uses, and the lease that must be disposed. */
-export type SharingOverseer = Pick<Overseer, Calls> & Disposable & {
+/**
+ * The part of a workspace's Overseer that sharing uses, its listing (for a shared gadget's link
+ * id) among it, and the lease that must be disposed.
+ */
+export type SharingOverseer = Pick<Overseer, Calls> & ListingOverseer & Disposable & {
   /** Calls `callback` once the workspace can no longer be reached through this, such as when it restarted. */
   onRpcBroken(callback: (error: unknown) => void): void
 }
@@ -39,6 +43,12 @@ export type LinkState =
   | { status: 'off' }
   /** `access` is what a gadget's link gives: its use, or only a view of its snapshot. */
   | { status: 'on'; linkId: string; access: GadgetAccess; key?: string }
+
+/** A gadget's link id (`GadgetSummary.urlId`), which a link to it names it by, as far as it is read. */
+export type UrlIdState =
+  | { status: 'loading' }
+  | { status: 'ready'; urlId: string }
+  | { status: 'failed'; message: string }
 
 export type SharingSnapshot =
   | { status: 'loading' }
@@ -61,6 +71,8 @@ export type SharingSnapshot =
       vendorsFailed?: true
       /** Unknown to whoever cannot share it, and where it is not being shared. */
       link?: LinkState
+      /** A shared gadget's link id, read from the workspace where the caller does not give it. */
+      urlId?: UrlIdState
     }
 
 export type SharingSource = {
@@ -68,13 +80,12 @@ export type SharingSource = {
   open: () => SharingOverseer
   /**
    * For a dialog that shares it, rather than a page that lists who has it: what is shared (the
-   * workspace, or one of its gadgets), the page a link lets people in to, which its key is added
-   * to (`page`, read at each copy: a gadget's is unknown until its link id is read), and the
-   * services there are, for what its connections ask of whoever it is shared with. Without it
-   * only the people are read. `viewerId` is the viewer's profile id, whose own link is the one
-   * shown.
+   * workspace, or one of its gadgets), and the services there are, for what its connections ask
+   * of whoever it is shared with. Without it only the people are read. `viewerId` is the viewer's
+   * profile id, whose own link is the one shown. `urlId` is a shared gadget's link id, where the
+   * caller has it; else it is read from the workspace's listing, over the same session.
    */
-  sharing?: { target: ShareTarget; page: () => string | undefined; viewerId: string; vendors: () => Promise<GatekeeperVendorInfo[]> }
+  sharing?: { target: ShareTarget; viewerId: string; vendors: () => Promise<GatekeeperVendorInfo[]>; urlId?: string }
 }
 
 const LOADING: SharingSnapshot = { status: 'loading' }
@@ -98,6 +109,9 @@ export class SharingSession {
   // Bumped by every start() and stop(), so a read from an earlier one can tell it is stale.
   #run = 0
   #retry: ReturnType<typeof setTimeout> | undefined
+  // Abandons the run's lookup of a gadget's link id, whose listing may never finish once the
+  // workspace is let go.
+  #left: AbortController | undefined
 
   constructor(private readonly source: SharingSource) {}
 
@@ -123,6 +137,7 @@ export class SharingSession {
     if (this.source.sharing) this.#update({ requirementsSettled: false })
     const overseer = this.source.open()
     this.#overseer = overseer
+    this.#left = new AbortController()
     overseer.onRpcBroken(() => {
       if (run !== this.#run) return
       // What is shown stays up while the workspace is opened again.
@@ -134,6 +149,8 @@ export class SharingSession {
   stop() {
     this.#run++
     clearTimeout(this.#retry)
+    this.#left?.abort()
+    this.#left = undefined
     this.#overseer?.[Symbol.dispose]()
     this.#overseer = undefined
   }
@@ -163,7 +180,10 @@ export class SharingSession {
       requirementsSettled: false,
       vendors: before?.vendors,
       link: shares ? before?.link ?? { status: 'loading' } : undefined,
+      urlId: before?.urlId,
     })
+    // Whoever only uses the gadget copies its link too.
+    if (before?.urlId?.status !== 'ready') this.#loadUrlId(run, overseer)
     if (!shares) return
     // None of these holds up the people, and none failing stops anyone being added.
     overseer.listObserverRequirements(grantOf(sharing.target)).then(
@@ -177,6 +197,28 @@ export class SharingSession {
       )
     }
     void this.#loadLink(run, overseer, sharing)
+  }
+
+  // A shared gadget's link id, where it is not given, from the listing of the workspace already
+  // open, rather than opening it again, which would verify the viewer's access all over.
+  #loadUrlId(run: number, overseer: SharingOverseer) {
+    const sharing = this.source.sharing
+    if (sharing?.target.kind !== 'gadget' || sharing.urlId !== undefined) return
+    const { gadgetId } = sharing.target
+    this.#update({ urlId: { status: 'loading' } })
+    findGadget(overseer, ({ id }) => id === gadgetId, this.#left?.signal).then(
+      (found) => {
+        if (run === this.#run) this.#update({ urlId: found ? { status: 'ready', urlId: found.urlId } : { status: 'failed', message: 'It is no longer one of the workspace’s gadgets.' } })
+      },
+      (error: unknown) => {
+        if (run === this.#run) this.#update({ urlId: { status: 'failed', message: messageOf(error) } })
+      },
+    )
+  }
+
+  /** Reads a shared gadget's link id again, after it could not be. */
+  retryUrlId() {
+    if (this.#overseer) this.#loadUrlId(this.#run, this.#overseer)
   }
 
   async #loadLink(run: number, overseer: SharingOverseer, { target, viewerId }: NonNullable<SharingSource['sharing']>) {
@@ -195,14 +237,12 @@ export class SharingSession {
   }
 
   /**
-   * The address Copy link copies: the page while the viewer's own link is off, or else the link
-   * with a key, minted now unless the link was just turned on and came with one. Refused while
-   * the page is unknown.
+   * The address Copy link copies: `page`, the one a link to what is shared lets people in to,
+   * while the viewer's own link is off, or else the link with a key, minted now unless the link
+   * was just turned on and came with one. Refused while the page is unknown.
    */
-  async linkToCopy(): Promise<string> {
+  async linkToCopy(page: string | undefined): Promise<string> {
     const snapshot = this.#snapshot
-    const sharing = this.source.sharing
-    const page = sharing?.page()
     if (page === undefined) throw new Error('The address to share is not known yet.')
     const link = snapshot.status === 'ready' ? snapshot.link : undefined
     if (link?.status !== 'on') return page

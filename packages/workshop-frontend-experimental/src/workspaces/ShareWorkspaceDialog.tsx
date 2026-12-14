@@ -24,7 +24,6 @@ import { useRemoval } from './useRemoval'
 import { useSharing } from './useSharing'
 import { useSnapshotPreview } from './useSnapshotPreview'
 import { useUserSearch } from './useUserSearch'
-import { useGadgetUrlId, type GadgetUrlIdState } from './useGadgetUrlId'
 
 export type ShareWorkspaceDialogProps = {
   workspaceId: string
@@ -40,7 +39,7 @@ export type ShareWorkspaceDialogProps = {
   /**
    * It is shared from one of its gadgets, which is what it shares to start with: people added can
    * use that gadget alone. Its link id (`GadgetSummary.urlId`), which its link names it by, is
-   * read from the workspace where it is not given (`useGadgetUrlId`).
+   * read from the workspace where it is not given (`SharingSession`).
    */
   gadget?: { id: number; title: string; urlId?: string }
 }
@@ -49,8 +48,8 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 type ContentProps = Omit<ShareWorkspaceDialogProps, 'open' | 'onOpenChange' | 'gadget'> & {
   target: ShareTarget
-  /** A gadget's link id, which only its link needs: everything else goes on without it. */
-  urlId?: { state: GadgetUrlIdState; retry: () => void }
+  /** A gadget's link id where the caller has it, which only its link needs: everything else goes on without it. */
+  urlId?: string
   /** Whether the dialog is as wide as the window has room for, which a snapshot looked at closely asks for. */
   expanded: boolean
   onExpandedChange: (expanded: boolean) => void
@@ -69,10 +68,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, urlId, exp
   const { user } = useApi()
   const connection = useConnectionNotice()
   const config = useServerConfig()
-  // A gadget's link is to it as both this app and the old one name it, which is served to whoever
-  // has not moved to this one, and is unknown until its link id is read.
-  const linkPage = sharedPage(page, workspaceId, target, urlId?.state.status === 'ready' ? urlId.state.urlId : undefined)
-  const { snapshot, session } = useSharing(workspaceId, true, { page: linkPage, target })
+  const { snapshot, session } = useSharing(workspaceId, true, { target, urlId })
   // Why the last change to the link did not go through.
   const [problem, setProblem] = useState<string>()
   const [linkPending, setLinkPending] = useState(false)
@@ -92,6 +88,9 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, urlId, exp
   const [changed, setChanged] = useState<{ tone: 'success' | 'info' | 'error'; message: string }>()
 
   const ready = snapshot.status === 'ready' ? snapshot : undefined
+  // A gadget's link is to it as both this app and the old one name it, which is served to whoever
+  // has not moved to this one, and is unknown until its link id is read.
+  const linkPage = sharedPage(page, workspaceId, target, urlId ?? (ready?.urlId?.status === 'ready' ? ready.urlId.urlId : undefined))
   const title = ready?.metadata.title || knownTitle
   const gadget = target.kind === 'gadget' ? target : undefined
   const standing = ready && shareStanding(ready.metadata, user)
@@ -269,8 +268,8 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, urlId, exp
           {snapshot.status === 'failed' && (
             <Banner title="Couldn’t load who has access" description={snapshot.message} action={{ label: 'Try again', onSelect: () => session.start() }} />
           )}
-          {urlId?.state.status === 'failed' && (
-            <Banner title="Couldn’t read this gadget’s link" description={urlId.state.message} action={{ label: 'Try again', onSelect: urlId.retry }} />
+          {ready?.urlId?.status === 'failed' && (
+            <Banner title="Couldn’t read this gadget’s link" description={ready.urlId.message} action={{ label: 'Try again', onSelect: () => session.retryUrlId() }} />
           )}
           {ready && standing && (
             <>
@@ -453,7 +452,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, urlId, exp
           )}
           <span className="flex-1" />
           {/* Off, its address still opens it for whoever has access already; on, a key is minted for the copy. */}
-          <CopyLinkButton link={() => session.linkToCopy()} title={what} labelled primary disabled={linkPage === undefined} />
+          <CopyLinkButton link={() => session.linkToCopy(linkPage)} title={what} labelled primary disabled={linkPage === undefined} />
         </footer>
       </div>
       {/* Within it, so that it is the one Escape and a click outside put away. */}
@@ -580,7 +579,6 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
  * themselves, is a page of its own, from its footer.
  */
 export const ShareWorkspaceDialog = ({ open, onOpenChange, gadget, ...props }: ShareWorkspaceDialogProps) => {
-  const urlId = useGadgetUrlId(props.workspaceId, gadget, open)
   const target: ShareTarget = gadget ? { kind: 'gadget', gadgetId: gadget.id, title: gadget.title } : { kind: 'workspace' }
   // Only while it is open: opened again, it is as it first was.
   const [expanded, setExpanded] = useState(false)
@@ -588,7 +586,7 @@ export const ShareWorkspaceDialog = ({ open, onOpenChange, gadget, ...props }: S
   return (
     <Dialog open={open} onOpenChange={onOpenChange} expanded={expanded}>
       {/* Keyed, so that another workspace, or what is shared of it, is read afresh. */}
-      <ShareContent key={`${props.workspaceId} ${props.page} ${gadget?.id ?? ''}`} {...props} target={target} urlId={gadget && urlId} expanded={expanded} onExpandedChange={setExpanded} onClose={() => onOpenChange(false)} />
+      <ShareContent key={`${props.workspaceId} ${props.page} ${gadget?.id ?? ''}`} {...props} target={target} urlId={gadget?.urlId} expanded={expanded} onExpandedChange={setExpanded} onClose={() => onOpenChange(false)} />
     </Dialog>
   )
 }
