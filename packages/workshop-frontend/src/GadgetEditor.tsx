@@ -554,9 +554,6 @@ export default function GadgetEditor() {
         replace: true,
       })
     },
-    onInvalidShareKey: () => {
-      toasts.add({ title: 'Invalid or expired share link.', variant: 'error' })
-    },
   })
   // The workspace's id, which everything here is keyed by. The address says it, unless it names
   // the workspace by a url id this browser hasn't seen, or names one gadget alone: then the

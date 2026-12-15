@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Ref } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import {
   Alert02Icon, ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, SquareLock01Icon,
   UserGroupIcon, ViewIcon,
 } from '@/components/icons'
-import type { CollaboratorInfo } from '@gadgets/workshop-shared/api'
+import type { CollaboratorInfo, LinkAccess } from '@gadgets/workshop-shared/api'
 import { resolveSiteName } from '@gadgets/workshop-shared/api'
 import { AccessMenu, Avatar, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
 import { CopyLinkButton } from '@/blocks/CopyLinkButton'
+import { RemovalDialog } from '@/blocks/RemovalDialog'
 import { InviteField } from '@/blocks/InviteField'
 import { ProtectedResourceList } from '@/blocks/ProtectedResourceList'
-import { RemovalDialog } from '@/blocks/RemovalDialog'
 import { RemoveResourceDialog } from '@/blocks/RemoveResourceDialog'
 import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
@@ -20,26 +20,21 @@ import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
 import {
-  ACCESS_LABELS, canChange, covers, holdsOnlyView, inviteRefusal, protectedResources, resourceTree,
-  sharedPage, shareStanding, snapshotFixPrompt, type GadgetAccess, type ProtectedResource,
-  type ShareTarget,
+  ACCESS_LABELS, alreadyInvited, canChange, canNarrow, holdsOnlyView, howAdmitted, inviteRefusal,
+  LINK_LABELS, protectedResources, resourceTree, sharedPage, shareStanding, snapshotFixPrompt,
+  type GadgetAccess, type ProtectedResource, type ShareTarget,
 } from './sharingRules'
 import { useInvite } from './useInvite'
 import { useRemoval } from './useRemoval'
 import { useSharing } from './useSharing'
 import { useSnapshotPreview } from './useSnapshotPreview'
 import { useUserSearch } from './useUserSearch'
+import { subscribeToWorkspaceUrlIds, workspaceAddressOf } from './workspaceUrlIds'
 
 export type ShareWorkspaceDialogProps = {
   workspaceId: string
   /** What the workspace is called, until its own metadata is read. */
   title: string
-  /**
-   * The page it is shared from, which Copy link copies and its link lets anyone in to; from a
-   * gadget, that gadget alone, as both this app and the old one name it, and a workspace by its
-   * url id once it has said it (`sharedPage`).
-   */
-  page: string
   open: boolean
   onOpenChange: (open: boolean) => void
   /**
@@ -69,7 +64,7 @@ const ACCESS_CHOICES: { value: GadgetAccess; label: string; hint: string }[] = [
 
 // What the dialog holds, which is only there while it is open: the workspace is read as it opens,
 // let go of as it closes, and what was typed starts over each time.
-const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, onExpandedChange, onClose }: ContentProps) => {
+const ShareContent = ({ workspaceId, title: knownTitle, target, expanded, onExpandedChange, onClose }: ContentProps) => {
   const { user } = useApi()
   const connection = useConnectionNotice()
   const config = useServerConfig()
@@ -93,10 +88,14 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const [changed, setChanged] = useState<{ tone: 'success' | 'info' | 'error'; message: string }>()
 
   const ready = snapshot.status === 'ready' ? snapshot : undefined
-  // A gadget's link is to it as both this app and the old one name it, which is served to whoever
-  // has not moved to this one, and is unknown until its url id is read. A workspace's names it
-  // by its url id, which its own metadata says to whoever builds in it.
-  const linkPage = sharedPage(page, target, target.kind === 'gadget' ? (ready?.urlId?.status === 'ready' ? ready.urlId.urlId : undefined) : ready?.metadata.urlId)
+  // The link names what is shared by its url id, and is unknown until that is read: a gadget's,
+  // from its workspace's listing, is to it as both this app and the old one name it, which is
+  // served to whoever has not moved to this one; a workspace's, which its own metadata says to
+  // whoever builds in it, or this browser has learned since (`workspaceUrlIds`), as one only just
+  // made is a moment in saying it.
+  const knownAddress = useSyncExternalStore(subscribeToWorkspaceUrlIds, () => workspaceAddressOf(workspaceId))
+  const workspaceUrlId = ready?.metadata.urlId ?? (knownAddress !== workspaceId ? knownAddress : undefined)
+  const linkPage = sharedPage(window.location.origin, target, target.kind === 'gadget' ? (ready?.urlId?.status === 'ready' ? ready.urlId.urlId : undefined) : workspaceUrlId)
   const title = ready?.metadata.title || knownTitle
   const gadget = target.kind === 'gadget' ? target : undefined
   const standing = ready && shareStanding(ready.metadata, user)
@@ -104,7 +103,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const editors = collaborators.filter(({ access }) => access.role === 'build')
   // Shared from a gadget, its people are those who use it, whoever edits being one line above them;
   // the workspace's are its members, as whoever only uses one of its apps is not in it.
-  const listedPeople = gadget ? collaborators.filter(({ access }) => access.role === 'use' && covers(access, target)) : editors
+  const listedPeople = gadget ? collaborators.filter(({ access }) => access.role === 'use' && access.gadgetIds.includes(gadget.gadgetId)) : editors
   const siteName = resolveSiteName(config?.siteName)
   // While the deployment forbids sharing to view only, a gadget is shared only for use, its
   // snapshot cannot be looked at, and views already given are only listed, to be raised or removed.
@@ -112,8 +111,9 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const offered = viewsAllowed ? ACCESS_CHOICES : ACCESS_CHOICES.filter(({ value }) => value === 'use')
   const viewForbidden = gadget !== undefined && inviteAccess === 'view' && !viewsAllowed
   const heldOf = (person: CollaboratorInfo): GadgetAccess => (gadget && holdsOnlyView(person.access, gadget.gadgetId) ? 'view' : 'use')
+  const names = new Map([...(standing ? [standing.owner] : []), ...collaborators.map(({ profile }) => profile)].map(({ id, name }) => [id, name]))
 
-  const refusal = (userId: string, access = inviteAccess) => standing && inviteRefusal(userId, target, standing.owner, collaborators, access)
+  const refusal = (userId: string, access = inviteAccess) => standing && inviteRefusal(userId, target, standing.owner, user.id, collaborators, access)
   const invite = useInvite({
     session,
     access: gadget ? inviteAccess : undefined,
@@ -122,19 +122,20 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
       const granted = access ?? inviteAccess
       return !gadget
         ? `${person.profile.name} is now a member of ${title}.`
-        // Given a view while holding its use, which a share never narrows.
+        // Given a view while holding its use, which an invitation never narrows.
         : granted === 'view' && !holdsOnlyView(person.access, gadget.gadgetId)
-          ? `${person.profile.name} can still use this gadget through someone else’s share.`
+          ? `${person.profile.name} can still use this gadget.`
           : `${person.profile.name} ${ACCESS_LABELS[granted].toLowerCase()} this gadget.`
     },
   })
   const search = useUserSearch(invite.value, config?.userSearchEnabled === true, [
     ...(standing ? [standing.owner.id] : []),
-    // Whoever it already covers; someone who uses a gadget can still be let edit, and someone
-    // who can only view it can still be let use it.
-    ...collaborators.filter(({ access }) => covers(access, target) && !(gadget && inviteAccess === 'use' && holdsOnlyView(access, gadget.gadgetId))).map(({ profile }) => profile.id),
+    // Whoever an invitation of the viewer's would record nothing for, as one of their own already
+    // gives as much: someone who uses a gadget can still be let edit, someone who can only view it
+    // be let use it, and whoever another let in be given the viewer's own beside it.
+    ...collaborators.filter((person) => alreadyInvited(person, target, inviteAccess, user.id)).map(({ profile }) => profile.id),
   ])
-  const removal = useRemoval({ session, people: [user, ...(standing ? [standing.owner] : []), ...collaborators] })
+  const removal = useRemoval({ session, viewerId: user.id, people: [user, ...(standing ? [standing.owner] : []), ...collaborators] })
   const [removingResource, setRemovingResource] = useState<ProtectedResource>()
   const resourcesBackRef = useRef<HTMLButtonElement>(null)
   const mainCloseRef = useRef<HTMLButtonElement>(null)
@@ -143,7 +144,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     [session, removingResource],
   )
 
-  const setLink = (access: GadgetAccess | 'off') => {
+  const setLink = (access: LinkAccess | 'off') => {
     if (linkPending || connection?.blocked()) return
     setProblem(undefined)
     setLinkPending(true)
@@ -165,6 +166,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     setChanging(profile.id)
     setChanged(undefined)
     session.changeAccess(profile.id, access).then(
+      // Narrowing reaches only what the viewer may narrow, so the use someone else gave them stays.
       (held) => setChanged(held === access
         ? { tone: 'success', message: `${profile.name} ${ACCESS_LABELS[access].toLowerCase()} this gadget.` }
         : { tone: 'info', message: `${profile.name} can still use this gadget through someone else’s share.` }),
@@ -172,10 +174,10 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     ).finally(() => setChanging(undefined))
   }
 
-  const link = ready?.link
-  const linkOn = link?.status === 'on'
-  const linkAccess = link?.status === 'on' ? link.access : undefined
+  const policy = ready?.link
+  const linkAccess = policy?.status === 'on' ? policy.access : undefined
   const feedbackId = `share-${workspaceId}-feedback`
+  // The owner may take anyone's access away, anyone else only what they gave.
   const removable = (person: CollaboratorInfo) => standing !== undefined && person.profile.id !== user.id && canChange(person, standing, user.id)
   const resources = ready?.requirements && protectedResources(ready.requirements, ready.vendors)
   const privateResources = resources?.filter(resource => resource.ownerOnly) ?? []
@@ -201,31 +203,31 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     invite.invite(confirmation.userId, gadget ? access : undefined)
   }
 
-  const linkGives = gadget ? ACCESS_LABELS[linkAccess ?? 'use'] : 'Can join'
   // As people are given it, so that the link reads as one more of them. A view link made before
   // views were forbidden still says what it is.
-  const linkChoices: { value: GadgetAccess | 'off'; label: string; hint: string }[] = [
+  const linkChoices: { value: LinkAccess | 'off'; label: string; hint: string }[] = [
+    { value: 'off', label: 'Restricted', hint: gadget ? 'Only people you add can open it' : 'Only people you add can join' },
     ...(gadget
       ? [
-          { value: 'use' as const, label: ACCESS_LABELS.use, hint: `Anyone with your link can use ${gadget.title}` },
-          ...(viewsAllowed || linkAccess === 'view' ? [{ value: 'view' as const, label: ACCESS_LABELS.view, hint: 'Anyone with your link can view a snapshot of it' }] : []),
+          { value: 'use' as const, label: LINK_LABELS.use, hint: `Anyone with the link can use ${gadget.title}` },
+          ...(viewsAllowed || linkAccess === 'view' ? [{ value: 'view' as const, label: LINK_LABELS.view, hint: 'Anyone with the link can view a snapshot of it' }] : []),
         ]
-      : [{ value: 'use' as const, label: 'Can join', hint: 'Anyone with your link can join' }]),
-    { value: 'off', label: 'Requires invite', hint: gadget ? 'Only people you add can open it' : 'Only people you add can join' },
+      : [{ value: 'join' as const, label: LINK_LABELS.join, hint: 'Anyone with the link can join' }]),
   ]
   // A gadget's snapshot matters once anyone may open it, which only whoever can view it does:
   // whoever can use it opens it live, or not at all. Nobody can while views are forbidden.
   const snapshotOffered = gadget !== undefined && viewsAllowed && standing?.canShare === true &&
     (inviteAccess === 'view' || linkAccess === 'view' || collaborators.some(({ access }) => holdsOnlyView(access, gadget.gadgetId)))
 
+  const linkLabel = linkPending ? 'Changing…' : linkAccess && !standing?.ownerOnly ? LINK_LABELS[linkAccess] : 'Restricted'
   const linkMenu = () => {
-    if (!standing || !link || link.status === 'loading') return <span className="shrink-0 px-3 text-kumo-subtle">…</span>
-    // Once only the owner may let anyone in, a link lets nobody in.
-    if (link.status === 'failed' || !standing.canShare || standing.ownerOnly) return undefined
+    if (!standing || !policy || policy.status === 'loading') return <span className="shrink-0 px-3 text-kumo-subtle">…</span>
+    // Once only the owner may let anyone in, every link is off and stays so.
+    if (policy.status === 'failed' || !standing.canShare || standing.ownerOnly) return undefined
     return (
       <AccessMenu
-        label={linkPending ? 'Changing…' : linkOn ? linkGives : 'Requires invite'}
-        of="anyone with your link"
+        label={linkLabel}
+        of="anyone with the link"
         disabled={linkPending}
         choices={{ options: linkChoices, value: linkAccess ?? 'off', onChange: setLink }}
       />
@@ -369,7 +371,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                   This workspace has read restricted data
                 </ShareNote>
               )}
-              {problem && <Banner title="Couldn’t change your link" description={problem} />}
+              {problem && <Banner title="Couldn’t change the link" description={problem} />}
               {changed && (changed.tone === 'error' ? <Banner title={changed.message} /> : <ShareNote tone={changed.tone}>{changed.message}</ShareNote>)}
               {/* Someone who can only use it is not told who else can. */}
               {ready.metadata.role !== 'use' && (
@@ -387,28 +389,28 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                     const { id, name } = person.profile
                     const held = heldOf(person)
                     const label = changing === id ? 'Changing…' : gadget ? ACCESS_LABELS[held] : 'Member'
+                    // Anyone who may share may give its use, once what it reaches is known; a view
+                    // only while views are allowed, and only of a use they gave (the owner: any).
+                    const options = gadget && standing.canShare
+                      ? ACCESS_CHOICES.filter(({ value }) => value === held || (value === 'use' ? checkReady : viewsAllowed && canNarrow(person, gadget.gadgetId, standing, user.id)))
+                      : []
                     const mine = removable(person)
-                    // Anyone who can share can give its use; narrowing takes their grant away first.
-                    const changeable = gadget !== undefined && standing.canShare && id !== user.id && (held === 'view' ? checkReady : mine && viewsAllowed)
-                    const upgradeBlocked = changeable && held === 'view' && confirmation?.kind === 'upgrade' && confirmation.userId === id && warning !== undefined
+                    const upgradeBlocked = held === 'view' && confirmation?.kind === 'upgrade' && confirmation.userId === id && warning !== undefined
                     return (
                       <div key={id} className="flex flex-col">
                         <MemberListItem
                           name={name}
                           role={label}
                           you={id === user.id}
+                          detail={upgradeBlocked ? warning : howAdmitted(person, target, !standing.ownerOnly, names, user.id)}
                           landed={invite.landed === id}
-                          detail={upgradeBlocked ? warning : undefined}
-                          access={mine || changeable
+                          access={mine || options.length > 1
                             ? (
                                 <AccessMenu
                                   label={label}
                                   of={name}
                                   disabled={changing !== undefined}
-                                  choices={changeable
-                                    // Down to a view only by whoever could take it away.
-                                    ? { options: mine ? offered : offered.filter(({ value }) => value === 'use'), value: held, onChange: (access) => changeAccess(person, access) }
-                                    : undefined}
+                                  choices={options.length > 1 ? { options, value: held, onChange: (access) => changeAccess(person, access) } : undefined}
                                   remove={mine ? { label: gadget ? `Remove from ${gadget.title}` : 'Remove from workspace', onRemove: () => {
                                     if (upgradeBlocked) setConfirmation(undefined)
                                     removal.ask({ id, name })
@@ -428,16 +430,20 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                       </div>
                     )
                   })}
-                  {link && (
-                    <MemberListItem
-                      icon={Building06Icon}
-                      name="Anyone with your link"
-                      // Who that can be: only those who can sign in where it is.
-                      detail={link.status === 'failed' ? 'Couldn’t check your link' : `Signed in to ${siteName}`}
-                      role={linkOn && !standing.ownerOnly ? linkGives : 'Requires invite'}
-                      access={linkMenu()}
-                    />
-                  )}
+                </ListGroup>
+              )}
+              {policy && (
+                <ListGroup label="General access">
+                  <MemberListItem
+                    icon={Building06Icon}
+                    name="Anyone with the link"
+                    // Who that can be: only those who can sign in where it is.
+                    detail={policy.status === 'failed'
+                      ? 'Couldn’t check the link'
+                      : linkAccess && !standing.ownerOnly ? `Signed in to ${siteName}` : 'Only people with access can open it'}
+                    role={linkLabel}
+                    access={linkMenu()}
+                  />
                 </ListGroup>
               )}
               {snapshotOffered && (
@@ -473,11 +479,10 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
             </button>
           )}
           <span className="flex-1" />
-          {/* Off, its address still opens it for whoever has access already; on, a key is minted for the copy. */}
-          <CopyLinkButton link={() => session.linkToCopy(linkPage)} title={what} labelled primary disabled={linkPage === undefined} />
+          {/* The address is the link: whom it lets in is up to the link's policy, and to who has access. */}
+          <CopyLinkButton link={linkPage ?? ''} title={what} labelled primary disabled={linkPage === undefined} />
         </footer>
       </div>
-      {/* Within it, so that it is the one Escape and a click outside put away. */}
       {removal.dialog && <RemovalDialog {...removal.dialog} gadget={gadget?.title} />}
       <RemoveResourceDialog
         open={removingResource !== undefined}
@@ -646,10 +651,12 @@ const ProtectedResources = ({ gadget, resources, backRef, onBack, onRemove }: {
 /**
  * Who a workspace, or one of its gadgets, is shared with, and the way to share it with more, over
  * the page. A workspace's people can edit everything in it; a gadget's can use that gadget alone,
- * under whoever can edit the workspace. Whoever may share it invites people one at a time, by name or email, turns
- * their own link on or off, and takes access away from a person's row, having been told what that
- * does to whom. What its data asks of anyone it is shared with, the resources they must see for
- * themselves, is a page of its own, from its footer.
+ * under whoever can edit the workspace. Whoever may share it invites people one at a time, by
+ * name or email; whoever can share sets what its link gives anyone who opens it (General access).
+ * The owner takes anyone's access away from their row, anyone else only what they gave, having
+ * been told what that would do: whoever has it only through them goes too, unless kept. What its data
+ * asks of anyone it is shared with, the resources they must see for themselves, is a page of its
+ * own, from its footer.
  */
 export const ShareWorkspaceDialog = ({ open, onOpenChange, gadget, ...props }: ShareWorkspaceDialogProps) => {
   const target: ShareTarget = gadget ? { kind: 'gadget', gadgetId: gadget.id, title: gadget.title } : { kind: 'workspace' }
@@ -658,7 +665,7 @@ export const ShareWorkspaceDialog = ({ open, onOpenChange, gadget, ...props }: S
   if (!open && expanded) setExpanded(false)
   return (
     <Dialog open={open} onOpenChange={onOpenChange} expanded={expanded}>
-      {/* Keyed, so that another workspace, or what is shared of it, is read afresh: not by its page, whose address names its workspace by a url id once that is known, while this is open too. */}
+      {/* Keyed, so that another workspace, or what is shared of it, is read afresh. */}
       <ShareContent key={`${props.workspaceId} ${gadget?.id ?? ''}`} {...props} target={target} expanded={expanded} onExpandedChange={setExpanded} onClose={() => onOpenChange(false)} />
     </Dialog>
   )
