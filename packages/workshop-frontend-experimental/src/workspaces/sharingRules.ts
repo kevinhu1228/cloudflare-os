@@ -196,6 +196,8 @@ export type ProtectedResource = {
   url?: string
   vendorId: string
   ownerOnly?: boolean
+  /** False when every backing connection is ambient (auto-provisioned, cannot be removed). */
+  removable?: boolean
   service: { name: string; logoUrl?: string; color?: string }
   /** Shown in place of the service's name: what the admin connection asks of whoever is added. */
   detail?: string
@@ -248,6 +250,7 @@ export const protectedResources = (requirements: readonly ObserverBindingNeed[],
     const listed = resources.get(key)
     if (listed) {
       if (resource?.ownerOnly) listed.ownerOnly = true
+      if (!need.ambient) listed.removable = true
       if (resource?.icon) listed.service = service
       if (!listed.needs.some(({ gatekeeperId }) => gatekeeperId === need.gatekeeperId)) listed.needs.push(need)
       continue
@@ -258,6 +261,7 @@ export const protectedResources = (requirements: readonly ObserverBindingNeed[],
       ...(need.resourceUrl ? { url: need.resourceUrl } : {}),
       vendorId: need.vendorId,
       ownerOnly: resource?.ownerOnly,
+      removable: !need.ambient,
       service,
       needs: [need],
     })
