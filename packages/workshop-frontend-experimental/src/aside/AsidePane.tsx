@@ -204,8 +204,8 @@ export const AsidePane = (props: AsidePaneProps) => {
   useDocumentTitle(props.placement === 'page' ? (viewingCode ? `Code · ${title}` : title) : undefined)
 
   // Whoever builds in its workspace can invite people to a gadget, or make a template from it.
-  // Its link is to its own page, without the chat it was shown from, whose changes are not for
-  // whoever it lets in.
+  // Its link is to the gadget alone (`sharedPage`), which the address it is given here only
+  // says where to find.
   const [inviting, setInviting] = useState(false)
   const [creating, setCreating] = useState<boolean>()
   // How copying the template's link last went, for a moment: the Share button says so.
@@ -217,8 +217,6 @@ export const AsidePane = (props: AsidePaneProps) => {
   }, [copy])
   // Refused without permission, and missing on a page not served securely.
   const copyLink = (href: string) => navigator.clipboard.writeText(new URL(href, window.location.href).href).then(() => setCopy('copied'), () => setCopy('failed'))
-  const page = link && new URL(link)
-  if (page) page.search = ''
   const builds = item.kind === 'output' && item.output.type !== 'worktree' && listed !== undefined && listed.role !== 'use' ? { output: item.output, workspace: listed } : undefined
   // Opening it asks the user to confirm their access, which is asked here, as the pane.
   const question = useAccessQuestion(gadget, title, snapshot.ui.status === 'loading')
@@ -235,11 +233,11 @@ export const AsidePane = (props: AsidePaneProps) => {
   const templateId = made.templates?.[0]?.id
   const share = builds && (
     <>
-      {page && (
+      {link && (
         <ShareWorkspaceDialog
           workspaceId={builds.output.workspaceId}
           title={builds.workspace.title || 'Workspace'}
-          page={page.href}
+          page={link}
           gadget={{ id: builds.output.workpieceId, title }}
           open={inviting}
           onOpenChange={setInviting}
@@ -387,7 +385,7 @@ export const AsidePane = (props: AsidePaneProps) => {
     onOpenSettings: openSettings,
     onViewCode: readsCode ? () => setCode({ ...codeHere, key: item.key, open: !viewingCode }) : undefined,
     viewingCode,
-    onInvite: builds && page ? () => setInviting(true) : undefined,
+    onInvite: builds && link ? () => setInviting(true) : undefined,
     // Up to date, there is nothing to release: what is left to do with it is send people its link.
     template: builds ? { stands, copy, onOpen: stands === 'current' && templateId ? () => void copyLink(router.buildLocation({ to: '/library/templates/$templateId', params: { templateId } }).href) : () => setCreating(true) } : undefined,
     narrow,
