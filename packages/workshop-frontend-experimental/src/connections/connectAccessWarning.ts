@@ -70,10 +70,8 @@ export const useWorkspaceConnectWarning = ({ workspaceId, enabled, ownerOnly, re
   const active = enabled && (Boolean(ownerOnly) || (accountId !== undefined && resourceUrl !== undefined))
 
   useEffect(() => {
-    if (!active || !workspaceId || !viewerId || reconnecting) {
-      setNotice(undefined)
-      return
-    }
+    setNotice(undefined)
+    if (!active || !workspaceId || !viewerId || reconnecting) return
     let current = true
     const resolvedResource = accountId !== undefined && resourceUrl !== undefined
       ? { accountId, resourceUrl }

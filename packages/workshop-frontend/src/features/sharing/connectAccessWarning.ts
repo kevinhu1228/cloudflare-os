@@ -30,10 +30,8 @@ export const useOverseerConnectWarning = ({ overseer, viewerId, enabled, ownerOn
   const active = enabled && (Boolean(ownerOnly) || (accountId !== undefined && resourceUrl !== undefined))
 
   useEffect(() => {
-    if (!active || !overseer || !viewerId) {
-      setNotice(undefined)
-      return
-    }
+    setNotice(undefined)
+    if (!active || !overseer || !viewerId) return
     let current = true
     const resolvedResource = accountId !== undefined && resourceUrl !== undefined
       ? { accountId, resourceUrl }
