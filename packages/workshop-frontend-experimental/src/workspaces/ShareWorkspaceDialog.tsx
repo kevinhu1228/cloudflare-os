@@ -16,6 +16,7 @@ import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
 import { describeModelProblem, useDefaultModel } from '@/chat/useDefaultModel'
 import { ShareWarning } from './ShareWarning'
+import { AccessRequests } from './AccessRequests'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
@@ -373,7 +374,16 @@ const ShareContent = ({ workspaceId, title: knownTitle, target, expanded, onExpa
               )}
               {problem && <Banner title="Couldn’t change the link" description={problem} />}
               {changed && (changed.tone === 'error' ? <Banner title={changed.message} /> : <ShareNote tone={changed.tone}>{changed.message}</ShareNote>)}
-              {/* Someone who can only use it is not told who else can. */}
+              {/* Someone who can only use it is not told who else can, nor who asked. */}
+              {ready.requests && (
+                <AccessRequests
+                  requests={ready.requests}
+                  session={session}
+                  target={target}
+                  canDecide={standing.canShare}
+                  choices={offered}
+                />
+              )}
               {ready.metadata.role !== 'use' && (
                 <ListGroup label="Who has access">
                   <MemberListItem name={standing.owner.name} role="Owner" you={standing.isOwner} />

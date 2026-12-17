@@ -7,6 +7,7 @@ import { canChange, howAdmitted, shareStanding, type ShareTarget } from './shari
 import type { SharingSession, SharingSnapshot } from './SharingSession'
 import { useRemoval } from './useRemoval'
 import { membersOnly, workspaceMembers, type WorkspaceMember } from './workspaceMembers'
+import { AccessRequests } from './AccessRequests'
 
 const ROLE_LABELS: Record<WorkspaceMember['role'], string> = {
   owner: 'Owner',
@@ -29,7 +30,8 @@ export type WorkspaceMemberListProps = {
  * Everyone with access to a workspace, the owner first until another order is chosen, each with
  * who invited them or that the link let them in, under a search, the order, and the way to invite
  * more. Whoever may take someone's access away does it from the menu on their row, having been
- * told what that would do: whoever has it only through them goes too, unless kept.
+ * told what that would do: whoever has it only through them goes too, unless kept. Above them,
+ * whoever asked to join, whom whoever may invite approves or denies (`AccessRequests`).
  */
 export const WorkspaceMemberList = ({ snapshot, session, onInvite }: WorkspaceMemberListProps) => {
   const { user } = useApi()
@@ -57,6 +59,9 @@ export const WorkspaceMemberList = ({ snapshot, session, onInvite }: WorkspaceMe
       {snapshot.status === 'failed' && <p className="px-4 text-center text-base text-kumo-subtle">Couldn’t load members: {snapshot.message}</p>}
       {standing && (
         <div className="flex flex-col gap-4">
+          {snapshot.status === 'ready' && snapshot.requests && (
+            <AccessRequests requests={snapshot.requests} session={session} target={WORKSPACE} canDecide={standing.canShare} />
+          )}
           {members.length > 0 && shown.length === 0 && (
             <p className="flex items-center justify-center gap-3 px-4 text-base text-kumo-subtle">
               No members match.

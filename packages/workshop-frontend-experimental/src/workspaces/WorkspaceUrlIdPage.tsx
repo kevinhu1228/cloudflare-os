@@ -6,6 +6,7 @@ import { useAskAccessAgain } from '@/connections/ObserverAccessProvider'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { openByWorkspaceId } from './workspaceAddress'
 import { useWorkspaceUrlId } from './useWorkspaceUrlId'
+import { AskForAccess } from './AskForAccess'
 
 /**
  * In the place of a workspace's page whose address names it by a url id this browser is yet to
@@ -13,8 +14,8 @@ import { useWorkspaceUrlId } from './useWorkspaceUrlId'
  * page is shown, as everything in it is kept by the workspace's id, until the server has said
  * which workspace it is (`useWorkspaceUrlId`), when the page is gone to as that workspace's, in
  * place (`openByWorkspaceId`). An address that finds nothing says so, with Try again, as one only
- * just made finds nothing for a moment; so does a workspace that does not let the viewer in, as
- * they may be let in meanwhile.
+ * just made finds nothing for a moment. A workspace that does not let the viewer in offers to ask
+ * for access (`AskForAccess`), with Try again, as they may be let in meanwhile.
  *
  * Also in the place of a page of a workspace this browser knows the url id of (`known`), but
  * which the viewer does not build in: it is opened by its url id all the same, as its link lets
@@ -47,8 +48,9 @@ export const WorkspaceUrlIdPage = ({ urlId, known = false, onFound }: { urlId: s
       />
     )
   }
+  if (state.reason === 'refused') return <AskForAccess id={urlId} what="workspace" onTryAgain={retry} />
   const description = state.reason === 'gone'
     ? 'There’s no workspace at this address, or it was deleted. One only just made can take a moment to be found: try again shortly.'
-    : state.reason === 'refused' ? 'You don’t have access to this workspace.' : state.message
+    : state.message
   return <PaneNotice icon={AlertCircleIcon} title="Couldn’t open this workspace" description={description} action={{ label: 'Try again', onClick: retry }} />
 }

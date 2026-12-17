@@ -1,4 +1,5 @@
 import type {
+  AccessRequestInfo,
   AffectedCollaborator,
   AiChatMetadata,
   CollaboratorInfo,
@@ -24,6 +25,9 @@ type Calls =
   | 'removeCollaborator'
   | 'listLinkPolicies'
   | 'setLinkPolicy'
+  | 'listAccessRequests'
+  | 'approveAccessRequest'
+  | 'denyAccessRequest'
 
 /** The part of a gatekeeper stub that sharing uses when removing a protected resource. */
 export type SharingGatekeeper = Pick<GatekeeperClient<unknown>, 'getId' | 'listChatsUsing' | 'remove'> & Disposable
@@ -75,6 +79,11 @@ export type SharingSnapshot =
        * or why it could not be (`retryUrlId`).
        */
       urlId?: { status: 'ready'; urlId: string } | { status: 'failed'; message: string }
+      /**
+       * Who asked for access to what is shared (the workspace, or the gadget), first asked first,
+       * once read. Someone who can only use it is not told, and nor is anyone where they could not be read.
+       */
+      requests?: AccessRequestInfo[]
     }
 
 export type SharingSource = {
@@ -181,8 +190,10 @@ export class SharingSession {
       vendors: before?.vendors,
       link: shares ? before?.link ?? { status: 'loading' } : undefined,
       urlId: before?.urlId,
+      requests: before?.requests,
     })
     if (before?.urlId?.status !== 'ready') this.#loadUrlId(run, overseer)
+    if (metadata.role !== 'use') void this.#loadRequests(run, overseer)
     if (!shares) return
     // None of these holds up the people, and none failing stops anyone being added.
     overseer.listObserverRequirements(grantOf(sharing.target)).then(
@@ -229,13 +240,31 @@ export class SharingSession {
     }
   }
 
-  /** Reads who it is shared with again, keeping what is shown up meanwhile, and resolves to them. */
+  // Who asked for access to what is shared. Failing, they are not shown, and nothing else stops.
+  async #loadRequests(run: number, overseer: SharingOverseer) {
+    try {
+      const requests = await overseer.listAccessRequests()
+      if (run === this.#run) this.#update({ requests: requests.filter((each) => appliesTo(each.target, this.#target())) })
+    } catch {
+      if (run === this.#run) this.#update({ requests: undefined })
+    }
+  }
+
+  /**
+   * Reads who it is shared with again, keeping what is shown up meanwhile, and resolves to them.
+   * Who asked for access is read again too, as giving someone access ends their request.
+   */
   async #reloadPeople() {
     const overseer = this.#require()
     const run = this.#run
-    const collaborators = await overseer.listCollaborators()
+    const asked = this.#snapshot.status === 'ready' && this.#snapshot.metadata.role !== 'use'
+    const [collaborators] = await Promise.all([overseer.listCollaborators(), asked && this.#loadRequests(run, overseer)])
     if (run === this.#run) this.#update({ collaborators })
     return collaborators
+  }
+
+  #target(): ShareTarget {
+    return this.source.sharing?.target ?? { kind: 'workspace' }
   }
 
   #require() {
@@ -256,7 +285,7 @@ export class SharingSession {
    * view of it. The people are read again before it resolves, so they are listed by then.
    */
   async invite(username: string, access: GadgetAccess = 'use'): Promise<CollaboratorInfo | null> {
-    const target = this.source.sharing?.target ?? { kind: 'workspace' }
+    const target = this.#target()
     const person = await this.#require().addCollaborator(username, grantOf(target, access))
     if (person) await this.#reloadPeople()
     return person
@@ -298,6 +327,28 @@ export class SharingSession {
     const removed = await this.#require().removeCollaborator(profileId, keep, this.#gadgetId())
     await this.#reloadPeople()
     return removed
+  }
+
+  /**
+   * Lets in whoever asked for access to what is shared: invites them as the viewer, to edit the
+   * workspace, or to use the gadget or, for `access` "view", only to view it. Resolves to who they
+   * are now; the people, and who asked, are read again before it does.
+   */
+  async approve(profileId: string, access: GadgetAccess = 'use'): Promise<CollaboratorInfo> {
+    const person = await this.#require().approveAccessRequest(profileId, grantOf(this.#target(), access))
+    await this.#reloadPeople()
+    return person
+  }
+
+  /** Turns down someone's request for access to what is shared, which they are not told: they may ask again. */
+  async deny(profileId: string): Promise<void> {
+    const overseer = this.#require()
+    const run = this.#run
+    try {
+      await overseer.denyAccessRequest(profileId, linkTargetOf(this.#target()))
+    } finally {
+      await this.#loadRequests(run, overseer)
+    }
   }
 
   /**
@@ -350,7 +401,7 @@ export class SharingSession {
     } finally {
       for (const stub of stubs) stub[Symbol.dispose]()
       if (touched && run === this.#run) {
-        const target = this.source.sharing?.target ?? { kind: 'workspace' }
+        const target = this.#target()
         await Promise.all([
           overseer.listObserverRequirements(grantOf(target)).then(
             (requirements) => { if (run === this.#run) this.#update({ requirements, requirementsSettled: true }) },
