@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RpcPromise, type RpcStub } from 'capnweb'
 import type {
+  AccessRequestInfo,
   AffectedCollaborator,
   AiChatAuthorInfo,
   AuthenticatedApi,
@@ -194,6 +195,9 @@ type OverseerOverrides = {
   newChat?: Overseer['newChat']
   getGatekeeperById?: Overseer['getGatekeeperById']
   deleteChat?: Overseer['deleteChat']
+  accessRequests?: AccessRequestInfo[]
+  approveAccessRequest?: Overseer['approveAccessRequest']
+  denyAccessRequest?: Overseer['denyAccessRequest']
 }
 
 function fakeOverseer(overrides: OverseerOverrides = {}): RpcStub<Overseer> {
@@ -211,6 +215,9 @@ function fakeOverseer(overrides: OverseerOverrides = {}): RpcStub<Overseer> {
     previewSetLinkPolicy: overrides.previewSetLinkPolicy ?? (async () => []),
     setLinkPolicy: overrides.setLinkPolicy ?? (async () => []),
     listShareLinks: async () => [...overrides.shareLinks ?? []],
+    listAccessRequests: async () => [...overrides.accessRequests ?? []],
+    approveAccessRequest: overrides.approveAccessRequest,
+    denyAccessRequest: overrides.denyAccessRequest,
     newShareLinkKey: overrides.newShareLinkKey ?? (async () => ({ key: 'minted' })),
     previewRevokeShareLink: overrides.previewRevokeShareLink ?? (async () => []),
     revokeShareLink: overrides.revokeShareLink ?? (async () => []),
@@ -408,6 +415,9 @@ function collaborator(
 }
 
 const CREATED = new Date('2026-08-01T00:00:00Z')
+// A request for access from `name`, for `target`, as the server lists it.
+const asking = (id: string, name: string, target: AccessRequestInfo['target'], message?: string): AccessRequestInfo =>
+  ({ profile: { type: 'user', id, name }, target, requested: CREATED, ...(message ? { message } : {}) })
 // The role, gadget and mode of an edge granting `grant`.
 const edgeScope = (grant: CollaboratorGrant) => grant === 'workspace'
   ? { role: 'build' as const }
@@ -1953,6 +1963,57 @@ describe('ShareModal', () => {
 
       expect(personRow(sectionFor(rendered, 'people-heading'), 'Jo')?.textContent)
         .toContain('Invited by Bea · Joined through link')
+    })
+  })
+
+  describe('access requests', () => {
+    // Kit asks for the workspace, Gus for the itinerary gadget, Ivy for another gadget.
+    const REQUESTS = [
+      asking('kit@example.com', 'Kit', 'workspace', 'Can I help plan?'),
+      asking('gus@example.com', 'Gus', { gadgetId: 0 }),
+      asking('ivy@example.com', 'Ivy', { gadgetId: 99 }),
+    ]
+
+    it('lists only the requests for what it shares, with what each wrote', async () => {
+      const rendered = await render(fakeOverseer({ accessRequests: REQUESTS }))
+      const requests = sectionFor(rendered, 'requests-heading')
+      expect(personRow(requests, 'Kit')?.textContent).toContain('Can I help plan?')
+      expect(personRow(requests, 'Gus')).toBeNull()
+      expect(personRow(requests, 'Ivy')).toBeNull()
+    })
+
+    it('approves a gadget request with the access chosen, then reads the requests again', async () => {
+      let listed = REQUESTS
+      const approveAccessRequest = vi.fn<Overseer['approveAccessRequest']>(async (userId, grant) => {
+        listed = []
+        return profileFor(userId, grant, 'Gus')
+      })
+      const overseer = fakeOverseer({ approveAccessRequest })
+      Object.assign(overseer, { listAccessRequests: async () => listed })
+      const rendered = await renderGadget(overseer)
+      expect(personRow(sectionFor(rendered, 'requests-heading'), 'Gus')).not.toBeNull()
+
+      const viewChoice = [...rendered.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === 'Can view')
+      await click(viewChoice!)
+      await act(async () => { await Promise.resolve() })
+      expect(approveAccessRequest).toHaveBeenCalledExactlyOnceWith('gus@example.com', { gadgetId: 0, mode: 'view' })
+      expect(rendered.querySelector('#requests-heading')).toBeNull()
+    })
+
+    it('denies a workspace request', async () => {
+      const denyAccessRequest = vi.fn<Overseer['denyAccessRequest']>(async () => {})
+      const rendered = await render(fakeOverseer({ accessRequests: REQUESTS, denyAccessRequest }))
+      await click(button(sectionFor(rendered, 'requests-heading'), 'Deny'))
+      expect(denyAccessRequest).toHaveBeenCalledExactlyOnceWith('kit@example.com', 'workspace')
+    })
+
+    it('shows requests without Approve or Deny to a member who may not invite', async () => {
+      const owner: AiChatAuthorInfo = { type: 'user', id: 'owner@cloudflare.com', name: 'Olive' }
+      const rendered = await render(fakeOverseer({ accessRequests: REQUESTS }), fakeAuthenticatedApi(),
+        { ...METADATA, owner, ownerInvitesOnly: true } as WorkspaceMetadata)
+      const requests = sectionFor(rendered, 'requests-heading')
+      expect(personRow(requests, 'Kit')).not.toBeNull()
+      expect(requests.querySelectorAll('button')).toHaveLength(0)
     })
   })
 
