@@ -26,7 +26,8 @@ import {
   type AlwaysAvailableResource,
   type AiChatMetadata, type BlueprintBindingAnnotation, type BlueprintMetadata,
   type BlueprintOutput, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetUpstream,
-  type GatekeeperCreationSpec, type LinkAccess, type PermissionEdge, type ShareTarget,
+  type AccessRequestInfo, type GatekeeperCreationSpec, type LinkAccess, type PermissionEdge,
+  type ShareTarget,
   type WorkpieceId,
 } from "@gadgets/workshop-shared/api";
 import type { CodeChange } from "@gadgets/workshop-shared/code-change";
@@ -1291,6 +1292,23 @@ export function linkPolicyKey(target: ShareTarget): string {
 }
 
 /**
+ * Someone's pending request for a target that isn't shared with them (see
+ * AuthenticatedApi.requestAccess()). It grants nothing, and is deleted when it is approved or
+ * denied, when its requester is given what they asked for some other way, and with its gadget.
+ */
+export type AccessRequestRecord = Omit<AccessRequestInfo, "access">;
+
+/** The accessRequests primary key of `profileId`'s request for `target`. */
+export function accessRequestKey(target: ShareTarget, profileId: string): string {
+  return accessRequestKeyPrefix(target) + profileId;
+}
+
+/** What the accessRequests primary keys of the requests for `target` start with. */
+export function accessRequestKeyPrefix(target: ShareTarget): string {
+  return `${linkPolicyKey(target)}/`;
+}
+
+/**
  * Storage record of a non-owner collaborator's observer identity and the gatekeeper accounts they
  * chose for it. Their first admission -- to the workspace, for a "build" collaborator, or to one
  * gadget -- reserves it with no choices before registering its observerId with any gatekeeper, so
@@ -2057,6 +2075,18 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // Each target's link policy; see LinkPolicyRecord. Keyed "workspace", or by gadget id.
       linkPolicies: collection<LinkPolicyRecord>()({
         primaryKey: (record: LinkPolicyRecord) => linkPolicyKey(record.target),
+      }),
+
+      // Pending requests for access; see AccessRequestRecord. Keyed by target, then requester, so
+      // a target's requests list together.
+      accessRequests: collection<AccessRequestRecord>()({
+        primaryKey: (record: AccessRequestRecord) =>
+            accessRequestKey(record.target, record.profile.id),
+        nonUniqueIndexes: {
+          byProfile(record: AccessRequestRecord) {
+            return record.profile.id;
+          }
+        }
       }),
 
       // Share links and their copies; see ShareKeyRecord. The index groups a link's copies under
